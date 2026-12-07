@@ -168,6 +168,47 @@ def test_empty_runs_returns_false(tmp_path, monkeypatch):
     assert retry_check.has_successful_email_today() is False
 
 
+def test_reads_the_old_file_until_it_moves(tmp_path, monkeypatch):
+    # Until the first run after the update moves it, the history is still in
+    # server/; missing it would re-send the morning email.
+    legacy = tmp_path / "legacy.json"
+    legacy.write_text(
+        json.dumps(
+            {
+                "runs": [
+                    {
+                        "run_type": "email",
+                        "start_time": f"{_today()}T07:50:00-07:00",
+                        "overall_status": "success",
+                    }
+                ]
+            }
+        )
+    )
+    monkeypatch.setattr(retry_check, "LEGACY_STATUS_FILE", legacy)
+    assert retry_check.has_successful_email_today() is True
+
+
+def test_prefers_the_new_file(tmp_path, monkeypatch):
+    legacy = tmp_path / "legacy.json"
+    legacy.write_text(
+        json.dumps(
+            {
+                "runs": [
+                    {
+                        "run_type": "email",
+                        "start_time": f"{_today()}T07:50:00-07:00",
+                        "overall_status": "success",
+                    }
+                ]
+            }
+        )
+    )
+    monkeypatch.setattr(retry_check, "LEGACY_STATUS_FILE", legacy)
+    _write_status(tmp_path, [])
+    assert retry_check.has_successful_email_today() is False
+
+
 def test_no_status_file_returns_false():
     assert retry_check.has_successful_email_today() is False
 

@@ -28,7 +28,9 @@ from shared.settings import get_settings
 
 logger = get_logger(__name__)
 
-STATUS_FILE = Path("server/status.json")
+STATUS_FILE = Path("logs/status.json")
+# Where the history was until the first run after the move (shared/run_report.py).
+LEGACY_STATUS_FILE = Path("server/status.json")
 LOCK_FILE = Path(".glacier_daily.lock")
 PROJECT_DIR = Path(__file__).resolve().parent
 
@@ -43,10 +45,11 @@ def has_successful_email_today() -> bool:
     still went out — relaunching main.py would send every subscriber a
     duplicate email.
     """
-    if not STATUS_FILE.exists():
+    status_file = STATUS_FILE if STATUS_FILE.exists() else LEGACY_STATUS_FILE
+    if not status_file.exists():
         return False
     try:
-        with open(STATUS_FILE, encoding="utf-8") as f:
+        with open(status_file, encoding="utf-8") as f:
             data = json.load(f)
     except (json.JSONDecodeError, OSError):
         return False
