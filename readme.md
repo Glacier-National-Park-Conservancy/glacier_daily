@@ -175,7 +175,7 @@ uv run python -W ignore -m peak.peak
 - `drip/` - Email delivery, subscriber management, and canary delivery verification
 - `shared/` - FTP operations, retry mechanisms, centralized settings, config validation, logging, datetime utilities, LKG fallback cache, timing instrumentation, run reporting, process locking
 - `email_html/` - Email templates (Liquid syntax, with Jinja2 compatibility layer)
-- `server/` - Generated HTML files for web display and status dashboard
+- `server/` - Generated HTML and JSON for web display (served publicly by the Pi's tunnel)
 - `frontend_files/` - JavaScript and PHP for the web interface
 
 **Data Flow:**
@@ -187,7 +187,7 @@ uv run python -W ignore -m peak.peak
 
 The system uses a custom retry decorator (`shared/retry.py`) with exponential backoff for API calls. When a module fails despite retries, a Last Known Good (LKG) cache (`shared/lkg_cache.py`) provides today's most recent successful output as a fallback, so subscribers receive an email with stale-but-valid data rather than missing sections. Date-deterministic modules (peak, image of the day, product) are cached after first successful fetch each day; dynamic modules (weather, roads, trails, etc.) always attempt a fresh fetch with LKG as a safety net.
 
-Process-level locking (`shared/lock.py`) prevents concurrent runs. A status dashboard (`server/status.html`) tracks run history, per-module timing, and error details.
+Process-level locking (`shared/lock.py`) prevents concurrent runs. Each run's report (modules, timing, errors, email delivery, log lines) goes into `logs/status.json`, 7 days of history that `retry_check.py` reads and comms-tools shows to admins at `/daily-update/`.
 
 ---
 

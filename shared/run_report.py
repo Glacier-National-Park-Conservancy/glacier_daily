@@ -19,7 +19,12 @@ from shared.timing import get_timing
 
 logger = get_logger(__name__)
 
-STATUS_FILE = "server/status.json"
+# The run history: retry_check reads it, and comms-tools shows it to admins
+# (its /daily-update/ page). Kept out of server/, which the tunnel serves
+# publicly.
+STATUS_FILE = "logs/status.json"
+# Where it was until then; the first write moves it (_move_legacy_status_file).
+LEGACY_STATUS_FILE = "server/status.json"
 HISTORY_DAYS = 7
 _LOCK_TIMEOUT_SECS = 10
 
@@ -150,6 +155,16 @@ def _release_status_lock(fd: int | None) -> None:
         os.close(fd)
 
 
+def _move_legacy_status_file() -> None:
+    """Move the history from server/ to STATUS_FILE, once (under the lock)."""
+    if os.path.exists(STATUS_FILE) or not os.path.exists(LEGACY_STATUS_FILE):
+        return
+    os.replace(LEGACY_STATUS_FILE, STATUS_FILE)
+    with contextlib.suppress(OSError):
+        os.remove(LEGACY_STATUS_FILE + ".lock")
+    logger.info("Moved the run history from %s to %s", LEGACY_STATUS_FILE, STATUS_FILE)
+
+
 def upload_status_report(report: RunReport) -> None:
     """Write the run report to a rolling status file and upload via FTP.
 
@@ -162,6 +177,7 @@ def upload_status_report(report: RunReport) -> None:
     os.makedirs(os.path.dirname(STATUS_FILE) or ".", exist_ok=True)
     lock_fd = _acquire_status_lock()
     try:
+        _move_legacy_status_file()
         # Load existing history from local file
         runs: list[dict] = []
         if os.path.exists(STATUS_FILE):
@@ -188,7 +204,6 @@ def upload_status_report(report: RunReport) -> None:
     finally:
         _release_status_lock(lock_fd)
 
-    # status.json is served from the server/ directory via the public API endpoint
     logger.info("Status report written (%d runs in history)", len(runs))
 
 

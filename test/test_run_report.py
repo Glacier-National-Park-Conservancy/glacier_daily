@@ -289,6 +289,53 @@ class TestFinalizeStatus:
 
 
 class TestUploadStatusReport:
+    def test_status_file_is_not_served(self, monkeypatch):
+        # server/ is public (the tunnel serves it); the history isn't.
+        from shared import run_report
+
+        monkeypatch.undo()  # conftest points it at a temp file
+        assert run_report.STATUS_FILE == "logs/status.json"
+        assert run_report.LEGACY_STATUS_FILE == "server/status.json"
+
+    def test_moves_the_old_history_on_first_write(self, tmp_path, monkeypatch):
+        status_file = tmp_path / "logs" / "status.json"
+        legacy = tmp_path / "server" / "status.json"
+        legacy.parent.mkdir()
+        legacy.write_text(
+            json.dumps(
+                {"runs": [{"run_id": "old1", "end_time": now_mountain().isoformat()}]}
+            ),
+            encoding="utf-8",
+        )
+        (tmp_path / "server" / "status.json.lock").write_text("")
+        monkeypatch.setattr("shared.run_report.STATUS_FILE", str(status_file))
+        monkeypatch.setattr("shared.run_report.LEGACY_STATUS_FILE", str(legacy))
+
+        upload_status_report(
+            RunReport(run_id="new1", end_time=now_mountain().isoformat())
+        )
+
+        data = json.loads(status_file.read_text(encoding="utf-8"))
+        assert [r["run_id"] for r in data["runs"]] == ["old1", "new1"]
+        assert not legacy.exists()
+        assert not (tmp_path / "server" / "status.json.lock").exists()
+
+    def test_leaves_the_old_file_once_moved(self, tmp_path, monkeypatch):
+        status_file = tmp_path / "status.json"
+        legacy = tmp_path / "legacy.json"
+        status_file.write_text(json.dumps({"runs": []}), encoding="utf-8")
+        legacy.write_text(json.dumps({"runs": [{"run_id": "stale"}]}), encoding="utf-8")
+        monkeypatch.setattr("shared.run_report.STATUS_FILE", str(status_file))
+        monkeypatch.setattr("shared.run_report.LEGACY_STATUS_FILE", str(legacy))
+
+        upload_status_report(
+            RunReport(run_id="new1", end_time=now_mountain().isoformat())
+        )
+
+        data = json.loads(status_file.read_text(encoding="utf-8"))
+        assert [r["run_id"] for r in data["runs"]] == ["new1"]
+        assert legacy.exists()
+
     def test_creates_status_file(self, tmp_path, monkeypatch):
         status_file = str(tmp_path / "server" / "status.json")
         monkeypatch.setattr("shared.run_report.STATUS_FILE", status_file)
