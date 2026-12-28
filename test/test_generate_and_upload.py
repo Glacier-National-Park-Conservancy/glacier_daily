@@ -1064,3 +1064,25 @@ class TestSunsetModuleTimeout:
         self._hang_sunset()
         result, _ = gau.gen_data()
         assert main.sunset_content_ok(result)
+
+
+@pytest.mark.parametrize("failing", ["api", "email", "printable"])
+def test_serve_api_raises_when_a_page_upload_fails(monkeypatch, failing):
+    """A page that never uploaded must fail the run, which stops the email."""
+
+    class PartlyFailingFTP(MockFTPSession):
+        def upload(self, directory, filename, file=None):
+            if directory == failing:
+                return "", []
+            return super().upload(directory, filename, file)
+
+    monkeypatch.setattr(gau, "FTPSession", PartlyFailingFTP)
+    monkeypatch.setattr(gau, "gen_data", lambda: ({}, []))
+    monkeypatch.setattr(gau, "web_version", lambda *a: "server/page.html")
+    monkeypatch.setattr(gau, "write_data_to_json", lambda *a: "server/email.json")
+    purged = []
+    monkeypatch.setattr(gau, "purge_cache", lambda: purged.append(1))
+
+    with pytest.raises(RuntimeError, match=failing):
+        gau.serve_api()
+    assert not purged
