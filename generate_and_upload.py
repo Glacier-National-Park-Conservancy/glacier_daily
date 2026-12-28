@@ -560,9 +560,16 @@ def serve_api(force: bool = False) -> dict:
         web = web_version(data)
         printable = web_version(data, "server/printable.html", "printable.html")
         json_file = write_data_to_json(data, "email.json")
-        ftp.upload("api", json_file.split("/")[-1], json_file)
-        ftp.upload("email", web.split("/")[-1], web)
-        ftp.upload("printable", printable.split("/")[-1], printable)
+        for directory, path in (
+            ("api", json_file),
+            ("email", web),
+            ("printable", printable),
+        ):
+            url, _ = ftp.upload(directory, path.split("/")[-1], path)
+            if not url:
+                # Raise so the run is marked failed and main.py doesn't send
+                # an email that points at stale content.
+                raise RuntimeError(f"Could not upload {path} to {directory}/")
 
     if purge_cache():
         # Allow Cloudflare edge nodes time to propagate the purge

@@ -123,7 +123,7 @@ class TestFTPSession:
     def test_session_upload(self, monkeypatch):
         """Test basic upload through FTPSession."""
         dummy = self._make_dummy_ftp()
-        monkeypatch.setattr(ftp_mod, "FTP", lambda server: dummy)
+        monkeypatch.setattr(ftp_mod, "FTP", lambda server, timeout: dummy)
         monkeypatch.setenv("FTP_USERNAME", "u")
         monkeypatch.setenv("FTP_PASSWORD", "p")
         monkeypatch.setattr(
@@ -143,7 +143,7 @@ class TestFTPSession:
     def test_session_resets_cwd_to_root(self, monkeypatch):
         """Test that each upload resets to root before changing directory."""
         dummy = self._make_dummy_ftp()
-        monkeypatch.setattr(ftp_mod, "FTP", lambda server: dummy)
+        monkeypatch.setattr(ftp_mod, "FTP", lambda server, timeout: dummy)
         monkeypatch.setenv("FTP_USERNAME", "u")
         monkeypatch.setenv("FTP_PASSWORD", "p")
         monkeypatch.setattr(
@@ -162,7 +162,7 @@ class TestFTPSession:
     def test_delete_on_first_runs_once_per_dir(self, monkeypatch):
         """Test that delete_on_first runs only once per directory."""
         dummy = self._make_dummy_ftp()
-        monkeypatch.setattr(ftp_mod, "FTP", lambda server: dummy)
+        monkeypatch.setattr(ftp_mod, "FTP", lambda server, timeout: dummy)
         monkeypatch.setenv("FTP_USERNAME", "u")
         monkeypatch.setenv("FTP_PASSWORD", "p")
         monkeypatch.setattr(
@@ -189,7 +189,7 @@ class TestFTPSession:
     def test_session_closes_on_exception(self, monkeypatch):
         """Test that FTPSession closes connection even on upload error."""
         dummy = self._make_dummy_ftp()
-        monkeypatch.setattr(ftp_mod, "FTP", lambda server: dummy)
+        monkeypatch.setattr(ftp_mod, "FTP", lambda server, timeout: dummy)
         monkeypatch.setenv("FTP_USERNAME", "u")
         monkeypatch.setenv("FTP_PASSWORD", "p")
         monkeypatch.setattr(
@@ -204,7 +204,7 @@ class TestFTPSession:
     def test_session_upload_without_file(self, monkeypatch):
         """Test FTPSession.upload with file=None (list only)."""
         dummy = self._make_dummy_ftp()
-        monkeypatch.setattr(ftp_mod, "FTP", lambda server: dummy)
+        monkeypatch.setattr(ftp_mod, "FTP", lambda server, timeout: dummy)
         monkeypatch.setenv("FTP_USERNAME", "u")
         monkeypatch.setenv("FTP_PASSWORD", "p")
         monkeypatch.setattr(
@@ -216,3 +216,115 @@ class TestFTPSession:
 
         assert url == ""
         assert "file1" in files
+
+
+@pytest.mark.usefixtures("mock_required_settings")
+class TestUploadReconnect:
+    """A dropped connection should be replaced, not reused."""
+
+    @pytest.fixture
+    def server(self, monkeypatch, tmp_path):
+        """Fake FTP server. Each entry in ``faults`` breaks one STOR."""
+
+        class Server:
+            def __init__(self):
+                self.faults: list[Exception] = []
+                self.connect_faults: list[Exception] = []
+                self.connections: list = []
+                self.stored: list[str] = []
+                self.local_file = str(tmp_path / "page.html")
+
+        server = Server()
+        (tmp_path / "page.html").write_text("page")
+
+        class FakeFTP:
+            def __init__(self, host, timeout):
+                self.dead = False
+                self.closed = False
+                if server.connections and server.connect_faults:
+                    raise server.connect_faults.pop(0)
+                server.connections.append(self)
+
+            def _check(self):
+                if self.closed:
+                    # What ftplib does once its socket is gone
+                    raise AttributeError("'NoneType' has no attribute 'sendall'")
+                if self.dead:
+                    raise BrokenPipeError(32, "Broken pipe")
+
+            def login(self, u, p):
+                pass
+
+            def cwd(self, d):
+                self._check()
+
+            def storbinary(self, cmd, f):
+                self._check()
+                if server.faults:
+                    fault = server.faults.pop(0)
+                    self.dead = isinstance(fault, OSError)
+                    raise fault
+
+            def rename(self, old, new):
+                self._check()
+                server.stored.append(new)
+
+            def nlst(self):
+                self._check()
+                return list(server.stored)
+
+            def close(self):
+                self.closed = True
+
+            def quit(self):
+                self._check()
+
+        monkeypatch.setattr(ftp_mod, "FTP", FakeFTP)
+        monkeypatch.setattr(ftp_mod, "sleep", lambda secs: None)
+        monkeypatch.setattr(
+            ftp_mod, "now_mountain", lambda: datetime(2025, 5, 15, tzinfo=UTC)
+        )
+        return server
+
+    def test_reset_connection_is_replaced_and_file_resent(self, server):
+        """The logged failure: reset on one upload, broken pipe on the next."""
+        server.faults = [ConnectionResetError(104, "Connection reset by peer")]
+        with FTPSession() as session:
+            url, _ = session.upload("email", "today.html", server.local_file)
+            next_url, _ = session.upload(
+                "printable", "printable.html", server.local_file
+            )
+
+        assert url == "https://glacier.org/daily/email/today.html"
+        assert next_url == "https://glacier.org/daily/printable/printable.html"
+        assert server.stored == ["today.html", "printable.html"]
+        assert len(server.connections) == 2
+        assert server.connections[0].closed
+
+    def test_gives_up_after_all_attempts_then_recovers_for_next_file(self, server):
+        server.faults = [
+            ConnectionResetError(104, "Connection reset by peer")
+            for _ in range(ftp_mod._UPLOAD_ATTEMPTS)
+        ]
+        with FTPSession() as session:
+            assert session.upload("weather", "map.png", server.local_file) == ("", [])
+            url, _ = session.upload("api", "email.json", server.local_file)
+
+        assert url.endswith("/api/email.json")
+        assert server.stored == ["email.json"]
+
+    def test_permission_error_is_not_retried(self, server):
+        server.faults = [ftplib.error_perm("550 denied")]
+        with FTPSession() as session:
+            assert session.upload("api", "email.json", server.local_file) == ("", [])
+
+        assert len(server.connections) == 1
+
+    def test_failed_reconnect_does_not_break_the_next_file(self, server):
+        server.faults = [ConnectionResetError(104, "Connection reset by peer")]
+        server.connect_faults = [TimeoutError(), TimeoutError()]
+        with FTPSession() as session:
+            assert session.upload("weather", "map.png", server.local_file) == ("", [])
+            url, _ = session.upload("api", "email.json", server.local_file)
+
+        assert url.endswith("/api/email.json")
